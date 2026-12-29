@@ -87,6 +87,8 @@ for member in scenarios[scenario]["members"]:
         print(f"{scenario} member {member} {new_name}: {data.sizes['time']} of")
         print(f"{expected_days} days, {empty_vals} empty, {float(data.min()):.4g} to {float(data.max()):.4g} {data.units}")
 
+        all_days = xr.date_range(f"{first_year}-01-01", f"{last_year}-12-31", calendar = "noleap", use_cftime = True)
+        data = data.reindex(time = all_days, method = "ffill")
         data = data.rename({"lat" : "latitude", "lon" : "longitude"}).rename(new_name)
         temp_file = output_file.with_suffix(".tmp")
         data.to_netcdf(temp_file, encoding = {new_name : {"zlib" : True, "complevel" : 2}})
