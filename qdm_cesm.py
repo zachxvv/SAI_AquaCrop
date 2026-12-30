@@ -30,7 +30,7 @@ elif var == "tasmin":
     obs_file = agmerra_path / "tmin_05.nc"
 elif var == "pr":
     method = "multiplicative"
-    obs_var = "pr"
+    obs_var = "prate"
     obs_file = agmerra_path / "prate_05.nc"
 
 members = {
@@ -55,7 +55,7 @@ correction_slices = {
 }
 
 TRACE = 0.05 #mm/day based on Cannon 2015
-quantiles = np.linsace(0, 1, 100)
+quantiles = np.linspace(0, 1, 100)
 
 ############
 ##FUNCTIONS
@@ -75,7 +75,7 @@ def remove_trace(values):
     ##BASED ON CANNON et al. 2015, to correct wet-day frequency bias in models
     values = values.copy()
     is_dry = values < TRACE
-    values[is_dry] = np.random.uniform(np.finfo(float).eps, TRACE, size = np.count_nonzero(below))
+    values[is_dry] = np.random.uniform(np.finfo(float).eps, TRACE, size = np.count_nonzero(is_dry))
     return values
 
 def seasonal_quantiles(values, months):
@@ -85,7 +85,7 @@ def seasonal_quantiles(values, months):
         next_month = 1 if mon == 12 else mon + 1
         in_season = np.isin(months, [previous_month, mon, next_month])
         result[mon] = np.quantile(values[in_season], quantiles, axis = 0)
-        return result
+    return result
 
 def window_maker(target_year, first_year, last_year):
     #30-year windows: For target year, return the 30-year window and clamp it to edges
@@ -160,4 +160,48 @@ for member in members[scenario]:
                 for cell in range(n_landcells):
                     future_values = month_values[:, cell]
                     future_quantiles = mod_f_quantiles[mon][:, cell]
-                    
+                    historical_quantiles = mod_h_quantiles[mon][:, cell]
+                    observed_quantiles = obs_h_quantiles[mon][:, cell]
+
+                    fut_prob = np.interp(future_values, future_quantiles, quantiles)
+                    obs_at_prob = np.interp(fut_prob, quantiles, observed_quantiles)
+                    hist_at_prob = np.interp(fut_prob, quantiles, historical_quantiles)
+
+                    if method == "additive":
+                        delta = future_values - hist_at_prob
+                        month_corrected[:, cell] = obs_at_prob + delta 
+
+                    else:
+                        delta = future_values / hist_at_prob
+
+                        #Implemented in Cannon R code 
+                        values_too_large = (delta > 2) & (hist_at_prob < 0.5)
+                        delta[values_too_large] = 2
+                        month_corrected[:, cell] = obs_at_prob * delta
+
+                corrected_vals[days_in_month, :] = month_corrected
+
+    if var == "pr":
+        corrected_vals[corrected_vals < TRACE] = 0 #Trace amounts back to dry days
+    elif var == "eto":
+        corrected_vals[corrected_vals < 0] = 0 #No negative ETo values 
+
+    corrected_map = np.full(mod_f.shape, np.nan, dtype = "float32")
+    corrected_map[:, land] = corrected_vals
+
+    output = xr.DataArray(corrected_map, coords = mod_f.coords, dims = mod_f.dims, name = var)
+    if var in ["tasmax", "tasmin"]:
+        output.attrs["units"] = "C"
+    else:
+        output.attrs["units"] = "mm/day"
+
+    output_folder = output_path / scenario/ f"ensemble{member}"
+    output_folder.mkdir(parents=True, exist_ok=True)
+    output.to_netcdf(output_folder / f"{var}_qdm_halfdegree.nc")
+
+    empty_values = np.count_nonzero(np.isnan(corrected_vals))
+    print(f"{scenario} member {member} {var}: {len(corrected_vals)} days, {n_landcells} cells, {empty_values} empty, "
+          f"mean {mod_f_values.mean():.2f} before and {corrected_vals.mean():.2f} after, "
+          f"range {corrected_vals.min():.2f} to {corrected_vals.max():.2f}")
+
+print("ALL DONE")
